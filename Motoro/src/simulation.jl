@@ -42,7 +42,7 @@ struct Stratified <: DrawMethod
     end
 end
 
-Stratified(; batches::Integer=10) = Stratified(batches)
+Stratified(; batches::Integer=20) = Stratified(batches)
 
 ## Pairing methods
 
