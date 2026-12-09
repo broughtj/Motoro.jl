@@ -36,8 +36,6 @@ Motoro/
 
 Include order in `Motoro.jl` is load-order dependent; each file only uses names from the files before it (e.g. `options` before `binomial`, `dynamics` before `simulation`, `analytical` before `hedging` and `control_variate`).
 
-Instructor-only scripts (`hedge_comparison.jl`, `convergence.jl`, `exam_q3.jl`) sit in `Motoro/` but are not part of the package. They need updating for the 0.2 API (see `Motoro/CHANGELOG.md`).
-
 ## Common commands
 
 All commands run from `Motoro/` with the package environment active.
