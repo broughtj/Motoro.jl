@@ -118,7 +118,7 @@ println("\nStop-loss (steps = 252, reps = 20_000):")
 try
     Simulation(252, 1_000; dynamics=bs)   # RiskNeutral is the default measure
 catch err
-    println("\n", sprint(showerror, err))
+    println("\nExpected error: ", sprint(showerror, err))
 end
 
 # ## Part 2: real market data (SPY)

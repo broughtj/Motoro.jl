@@ -74,7 +74,7 @@ with_control = MonteCarlo(Simulation(1, 10_000); estimator=ControlVariate(call))
 try
     MonteCarlo(Simulation(1, 10_000; measure=RealWorld(0.10)))
 catch err
-    println(sprint(showerror, err))
+    println("Expected error: ", sprint(showerror, err))
 end
 
 # ## Adding a new option type
@@ -102,7 +102,10 @@ Motoro.PayoffStyle(::Type{GapCall}) = TerminalPayoff()
 gap = GapCall(90.0, 100.0, 1.0)
 payoff.(gap, [95.0, 100.0, 105.0])   # 0, 0, 15: nothing below the trigger
 
-# Broadcasting, Monte Carlo and the binomial tree work immediately:
+# Broadcasting, Monte Carlo and the binomial tree work immediately. The payoff
+# jumps by trigger - strike = 10 at the trigger, and binomial trees converge slowly
+# and unevenly for discontinuous payoffs, so expect the tree to be off by about
+# 0.1-0.2 here (Monte Carlo has no such problem):
 
 price(gap, RiskNeutralMonteCarlo(1, 100_000), data; rng=Xoshiro(3))
 price(gap, BinomialModel(500), data)

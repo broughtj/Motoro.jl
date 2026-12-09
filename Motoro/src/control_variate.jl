@@ -122,5 +122,5 @@ function estimate(cv::ControlVariate, samples, option, paths, model, data)
     controls = collapse_pairs(simulation.method.pairing, control_values)
     control_mean = price(cv.option, BlackScholes(), data).price
     beta = compute_beta(cv.beta, samples, controls)
-    return _result(samples .- beta .* (controls .- control_mean), paths)
+    return _result(samples .- beta .* (controls .- control_mean), paths, model)
 end

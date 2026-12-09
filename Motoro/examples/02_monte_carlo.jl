@@ -55,13 +55,21 @@ result_av.n_paths   # 20_000: twice the baseline's simulation cost
 
 # ### Stratified sampling
 #
-# Divides [0, 1] into `reps` equal strata and draws one standard-normal quantile
-# per stratum (then shuffles), so the draws cover the whole distribution evenly.
+# Splits the replicates into independent batches (10 by default) and, within each
+# batch, divides [0, 1] into one equal stratum per replicate with one
+# standard-normal quantile per stratum, so the draws cover the distribution
+# evenly.
+#
+# Stratified draws are not independent of each other, so the standard error is
+# computed from the batch means, which are. (Treating them as independent would
+# overstate the error about 100-fold for this one-step option.) Use
+# `Stratified(; batches=20)` for a more stable standard error; `reps` must be a
+# multiple of `batches`.
 
 stratified = VarianceReduction(; draw=Stratified())
 result_strat = price(call, RiskNeutralMonteCarlo(1, 10_000; method=stratified), data;
                      rng=Xoshiro(1))
-result_strat.se
+result_strat.se      # far smaller than the baseline: stratification works well here
 
 # ### Combined
 #
@@ -107,8 +115,10 @@ end
 # ## Simulating asset paths directly
 #
 # A `Simulation` describes how paths are generated. `asset_paths` returns a
-# `(steps + 1) × n_paths` matrix with **one path per column**: row 1 is the
-# initial spot and the last row holds the terminal prices.
+# `(steps + 1) × n_paths` matrix with **one path per column**. Each row is a time
+# step, moving top to bottom: row 1 is the initial spot and the last row holds
+# the terminal prices. Julia stores matrices column by column, so keeping each
+# path in a column keeps it contiguous in memory, which is faster.
 
 sim = Simulation(52, 1_000)   # 52 weekly steps, 1_000 paths
 paths = asset_paths(sim, data, call.expiry; rng=Xoshiro(4))
@@ -116,6 +126,7 @@ paths = asset_paths(sim, data, call.expiry; rng=Xoshiro(4))
 size(paths)     # (53, 1000)
 paths[:, 1]     # the first simulated path
 paths[end, :]   # terminal prices across all paths
+paths[27, :]    # every path's price halfway through the year
 
 # `RiskNeutralMonteCarlo` is a shortcut: the model it returns holds a `Simulation`,
 # and `asset_paths(mc, data, expiry)` uses it. See `10_building_blocks.jl` for how

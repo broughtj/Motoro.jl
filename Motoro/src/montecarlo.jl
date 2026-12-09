@@ -189,11 +189,13 @@ Price and standard error from independent `samples`. `paths` are passed along fo
 estimators that need more information from the simulation (such as a control
 variate's payoffs).
 """
-estimate(::SampleMean, samples, option, paths, model, data) = _result(samples, paths)
+estimate(::SampleMean, samples, option, paths, model, data) = _result(samples, paths, model)
 
-function _result(samples, paths::AbstractMatrix)
-    n = length(samples)
-    return SimulationResult(mean(samples), std(samples) / sqrt(n), n, size(paths, 2))
+# Internal: price and standard error from independent-replicate samples. The draw
+# method decides how the standard error is computed (see `standard_error`).
+function _result(samples, paths::AbstractMatrix, model)
+    se = standard_error(model.simulation.method.draw, samples)
+    return SimulationResult(mean(samples), se, length(samples), size(paths, 2))
 end
 
 ## Validation (dispatch decides which combinations are allowed)

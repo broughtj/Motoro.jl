@@ -85,7 +85,12 @@ println("\n4. Stationary bootstrap delta hedge (steps = 252, reps = 20_000)")
 
 # ## Summary
 #
-# All four should agree with Black-Scholes to within simulation (and tree) error.
+# The three risk-neutral methods agree with Black-Scholes to within simulation
+# and tree error. The bootstrap can differ by more than its standard error: its
+# `se` measures only the resampling noise given this one history, not the luck of
+# the history itself. Five years of simulated returns never have a realized
+# volatility of exactly 30%, and the hedge cost follows the realized volatility.
+# A longer history narrows the gap (see `07_bootstrap.jl`).
 
 println("\n--- Summary (McDonald call) ---")
 @printf("  Black-Scholes-Merton:        %.4f\n", bsm.price)

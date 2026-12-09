@@ -65,7 +65,7 @@ export nsteps, node, nodes, node_table, print_tree, bond_position
 # Simulation
 export HistoricalData, log_returns
 export AssetDynamics, GeometricBrownianMotion, JumpDiffusion, StationaryBootstrap
-export DrawMethod, PseudoRandom, Stratified
+export DrawMethod, PseudoRandom, Stratified, standard_error
 export PairingMethod, NoPairing, Antithetic, paths_per_replicate
 export VarianceReduction
 export Measure, RiskNeutral, RealWorld, drift

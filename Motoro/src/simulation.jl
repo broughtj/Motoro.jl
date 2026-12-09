@@ -17,16 +17,32 @@ Standard pseudo-random normal draws via `randn`. Baseline draw method.
 struct PseudoRandom <: DrawMethod end
 
 """
-    Stratified <: DrawMethod
+    Stratified(; batches = 10) <: DrawMethod
 
-Stratified sampling. At each time step `[0, 1]` is divided into `reps` equal strata
-with one draw per stratum (shuffled across replicates), so every step covers the
-full distribution.
+Stratified sampling. The replicates are split into `batches` independent batches
+of equal size. Within each batch, at each time step, `[0, 1]` is divided into one
+equal stratum per replicate with one draw per stratum (shuffled), so every batch
+covers the full distribution.
+
+Stratified draws are deliberately not independent, so the usual standard error
+would overstate the error, by two orders of magnitude for a one-step European
+option. Instead the standard error is computed from the `batches` batch means,
+which are independent. `reps` must be a multiple of `batches`, and at least 2
+batches are needed.
 
 Each step is stratified separately, so for multi-step paths the terminal value is
 only weakly stratified; the reduction is largest with `steps = 1`.
 """
-struct Stratified <: DrawMethod end
+struct Stratified <: DrawMethod
+    batches::Int
+
+    function Stratified(batches::Integer)
+        batches >= 2 || throw(ArgumentError("batches must be at least 2, got $batches"))
+        return new(batches)
+    end
+end
+
+Stratified(; batches::Integer=10) = Stratified(batches)
 
 ## Pairing methods
 
@@ -158,7 +174,8 @@ The number of simulated paths is `reps * paths_per_replicate(method.pairing)`; s
 [`npaths`](@ref).
 
 Invalid combinations are rejected when the simulation is built:
-[`StationaryBootstrap`](@ref) needs [`RealWorld`](@ref) and no antithetic pairing.
+[`StationaryBootstrap`](@ref) needs [`RealWorld`](@ref) and no antithetic pairing,
+and [`Stratified`](@ref) draws need `reps` to be a multiple of their `batches`.
 
 # Examples
 ```julia
@@ -183,6 +200,7 @@ struct Simulation{V<:VarianceReduction,D<:AssetDynamics,M<:Measure}
         steps >= 1 || throw(ArgumentError("steps must be at least 1, got $steps"))
         reps >= 1 || throw(ArgumentError("reps must be at least 1, got $reps"))
         _check_dynamics(dynamics, measure, method.pairing)
+        _check_draws(method.draw, reps)
         return new{V,D,M}(steps, reps, method, dynamics, measure)
     end
 end
@@ -223,15 +241,18 @@ end
 Simulate price paths from `data.spot` over `expiry` years.
 
 # Returns
-A `(steps + 1) × npaths(simulation)` matrix: **each column is one path**, row 1 is
-the initial spot and row `steps + 1` the terminal price. With [`Antithetic`](@ref)
-pairing, columns `k` and `reps + k` form a pair.
+A `(steps + 1) × npaths(simulation)` matrix: **each column is one path** and each
+row one time step, moving top to bottom: row 1 is the initial spot and row
+`steps + 1` the terminal price. Julia stores matrices column by column, so each
+path is contiguous in memory. With [`Antithetic`](@ref) pairing, columns `k` and
+`reps + k` form a pair.
 
 # Examples
 ```julia
 data = MarketData(100.0, 0.05, 0.20, 0.0)
 paths = asset_paths(Simulation(252, 1_000), data, 1.0)
 size(paths)        # (253, 1000)
+paths[:, 1]        # the first path
 paths[end, :]      # terminal prices
 ```
 """
@@ -250,11 +271,43 @@ end
 
 _draws!(rng::AbstractRNG, ::PseudoRandom, shocks) = randn!(rng, shocks)
 
-function _draws!(rng::AbstractRNG, ::Stratified, shocks)
-    for j in axes(shocks, 1)
-        shocks[j, :] = _stratified_normals(rng, size(shocks, 2))
+# Each time step (row) is stratified across the replicates (columns) of each batch.
+function _draws!(rng::AbstractRNG, draw::Stratified, shocks)
+    batch_size = size(shocks, 2) ÷ draw.batches
+    for b in 1:(draw.batches), j in axes(shocks, 1)
+        columns = ((b - 1) * batch_size + 1):(b * batch_size)
+        shocks[j, columns] = _stratified_normals(rng, batch_size)
     end
     return shocks
+end
+
+# Internal: draw-method constraints on the number of replicates.
+_check_draws(::DrawMethod, reps::Integer) = nothing
+function _check_draws(draw::Stratified, reps::Integer)
+    reps % draw.batches == 0 || throw(ArgumentError(
+        "Stratified draws need reps to be a multiple of batches = $(draw.batches), " *
+        "got reps = $reps",
+    ))
+    return nothing
+end
+
+"""
+    standard_error(draw::DrawMethod, samples)
+
+Standard error of the mean of independent-replicate `samples`. For
+[`PseudoRandom`](@ref) draws it is `std(samples) / √n`. For [`Stratified`](@ref)
+draws the samples within a batch are not independent, so it is computed from the
+batch means: `std(batch_means) / √batches`.
+"""
+standard_error(::PseudoRandom, samples) = std(samples) / sqrt(length(samples))
+
+function standard_error(draw::Stratified, samples)
+    batch_size = length(samples) ÷ draw.batches
+    batch_means = [
+        mean(view(samples, ((b - 1) * batch_size + 1):(b * batch_size))) for
+        b in 1:(draw.batches)
+    ]
+    return std(batch_means) / sqrt(draw.batches)
 end
 
 function _stratified_normals(rng::AbstractRNG, n::Integer)
@@ -279,6 +332,10 @@ function _shock_storage(paths::Matrix{<:AbstractFloat}, steps, n_paths)
     return view(paths, 2:(steps + 1), :)
 end
 _shock_storage(::Matrix, steps, n_paths) = Matrix{Float64}(undef, steps, n_paths)
+
+# The loops below run over paths in the outer loop and through time in the inner
+# one: Julia stores matrices column by column, so each path (a column) is
+# contiguous in memory and filled in one sweep.
 
 # Geometric Brownian motion
 function _simulate(

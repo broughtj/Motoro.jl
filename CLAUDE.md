@@ -36,6 +36,8 @@ Motoro/
 
 Include order in `Motoro.jl` is load-order dependent; each file only uses names from the files before it (e.g. `options` before `binomial`, `dynamics` before `simulation`, `analytical` before `hedging` and `control_variate`).
 
+Instructor-only scripts (`hedge_comparison.jl`, `convergence.jl`, `exam_q3.jl`) sit in `Motoro/` but are not part of the package. They need updating for the 0.2 API (see `Motoro/CHANGELOG.md`).
+
 ## Common commands
 
 All commands run from `Motoro/` with the package environment active.
@@ -108,12 +110,12 @@ Geometric Asians carry `fixings` (averaging dates after today) because their clo
 
 `MonteCarlo(simulation, valuation, estimator)`:
 
-1. `Simulation(steps, reps; method, dynamics, measure)` generates paths. `asset_paths(sim, data, expiry; rng)` returns a `(steps + 1) × npaths` matrix, **one column per path**. Drift comes from the measure (`drift(measure, data)`).
+1. `Simulation(steps, reps; method, dynamics, measure)` generates paths. `asset_paths(sim, data, expiry; rng)` returns a `(steps + 1) × npaths` matrix, **one column per path** (Julia is column-major, so each path is contiguous). Simulation loops run paths outer, time inner. Drift comes from the measure (`drift(measure, data)`).
 2. `path_values(valuation, option, paths, sim, data)` values each path.
 3. `collapse_pairs(pairing, values)` turns paths into independent samples (antithetic pairs are averaged). **Every estimator works on these samples only**, so standard errors are always correct.
 4. `estimate(estimator, samples, option, paths, model, data)` returns the `SimulationResult`.
 
-`reps` is the number of independent replicates; with `Antithetic` each replicate is two paths (`npaths == 2 * reps`).
+`reps` is the number of independent replicates; with `Antithetic` each replicate is two paths (`npaths == 2 * reps`). Standard errors go through `standard_error(draw, samples)`: plain for `PseudoRandom`, batch means for `Stratified` (whose draws are not independent). Any new draw method that correlates replicates needs its own `standard_error` method.
 
 Convenience constructors: `RiskNeutralMonteCarlo(steps, reps; method, dynamics)`, `HedgedMonteCarlo(steps, reps, strategy, measure; method, dynamics)`, `ControlVariateMonteCarlo(steps, reps, control; method)`.
 
@@ -141,7 +143,7 @@ All source files follow [BlueStyle](https://github.com/JuliaDiff/BlueStyle) (`.J
 - **Variable names**: ASCII only — no Greek letters (`beta` not `β`, `tau` not `τ`, `delta_t` not `Δ`). Greek is fine in docstrings and comments.
 - **Errors**: throw typed exceptions (`ArgumentError`, `DomainError`), never `error("...")`.
 - **Example scripts**: wrap every `for` loop in a `let` block to avoid Julia soft-scope warnings when the file is `include`d from the REPL.
-- **Tutorials** (`examples/`): pass a seeded `rng=Xoshiro(n)` to every simulation; compare variance reduction methods at equal `n_paths`; keep comment values (`# ≈ 10.4506`) in sync with the code. When the API changes, update the tutorials in the same change.
+- **Tutorials** (`examples/`): every error a tutorial shows on purpose is caught with `try`/`catch` and printed as `Expected error: …`; any other error is a bug. CI runs every tutorial (`examples` job). Pass a seeded `rng=Xoshiro(n)` to every simulation; compare variance reduction methods at equal `n_paths`; keep comment values (`# ≈ 10.4506`) in sync with the code. When the API changes, update the tutorials in the same change.
 
 ### Parametric structs and constructors
 

@@ -8,7 +8,9 @@
 #
 # where V is the simulated target value, C the simulated control value, C_BSM the
 # control's Black-Scholes price, and `beta` a coefficient chosen to minimise the
-# variance. When target and control are strongly correlated, the variance drops
+# variance. The more closely target and control move together, the more the
+# variance drops: modestly for a loose match, by orders of magnitude for a close
+# one
 # sharply.
 
 using Pkg
@@ -26,7 +28,8 @@ variance_ratio(plain, improved) = (plain.se / improved.se)^2
 #
 # A cash-or-nothing call is noisy to price by plain Monte Carlo because its payoff
 # is all or nothing. A European call with the same strike and expiry pays off on
-# the same paths, so the two are strongly correlated.
+# the same paths, so the two are correlated, but only loosely: the binary pays a
+# fixed amount while the call grows with S_T. Expect a modest gain (≈ 1.6×).
 
 target = CashOrNothingCall(100.0, 1.0, 1.0)
 control = ControlVariate(EuropeanCall(100.0, 1.0))   # optimal beta by default
@@ -109,7 +112,7 @@ println("\nAsian call with a geometric Asian control:")
 try
     price(asian, ControlVariateMonteCarlo(52, 10_000, geometric_control), data)
 catch err
-    println("\n", sprint(showerror, err))
+    println("\nExpected error: ", sprint(showerror, err))
 end
 
 # ## Effect of the simulation budget
@@ -152,5 +155,5 @@ jumps = Simulation(1, 10_000; dynamics=JumpDiffusion(3.0, -0.02, 0.05))
 try
     MonteCarlo(jumps; estimator=control)
 catch err
-    println("\n", sprint(showerror, err))
+    println("\nExpected error: ", sprint(showerror, err))
 end

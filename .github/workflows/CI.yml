@@ -24,3 +24,24 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         with:
           project: Motoro
+  examples:
+    name: Tutorials run without errors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+        with:
+          project: Motoro
+      - name: Run every tutorial
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in Motoro/examples/*.jl; do
+            echo "::group::$f"
+            julia --color=yes "$f"
+            echo "::endgroup::"
+          done

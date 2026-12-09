@@ -54,7 +54,8 @@ Monte Carlo models; see `examples/README.md` for the list.
 - `SimulationResult` reports `price`, its standard error `se`, the number of
   independent samples and the number of simulated paths. With antithetic pairing,
   each pair is one sample, so compare methods at equal `n_paths`.
-- `asset_paths` returns one path per **column**.
+- `asset_paths` returns one path per **column**; rows are time steps. Julia stores
+  matrices column by column, so each path is contiguous in memory.
 - Hedged Monte Carlo does not model dividend income yet and requires `div = 0`.
 
 ## Running the tests

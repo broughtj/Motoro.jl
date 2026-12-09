@@ -32,7 +32,7 @@ TreeParams(ForwardTree(), data, h)                  # u, d, pu, pd together
 try
     TreeParams(CustomTree(1.01, 0.99), data, 1.0)   # e^{0.08} > u: arbitrage
 catch err
-    println(sprint(showerror, err))
+    println("Expected error: ", sprint(showerror, err))
 end
 
 # ## A one-period tree

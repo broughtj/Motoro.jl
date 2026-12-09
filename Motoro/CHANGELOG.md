@@ -68,6 +68,13 @@ Breaking redesign. The single API is unchanged: `price(option, model, data)`.
   `risk_neutral_probability`.
 - `nsteps`, `node`, `nodes`, `node_table`, `print_tree(io, ...)`, compact `show`.
 
+### Stratified sampling
+- `Stratified(; batches = 10)`: replicates are split into independent stratified
+  batches and the standard error is computed from the batch means
+  (`standard_error`). Treating stratified draws as independent overstated the
+  error about 100-fold for a one-step European option. `reps` must be a multiple
+  of `batches`.
+
 ### Tutorials
 - All eight tutorials in `examples/` rewritten for the 0.2 API, with seeded RNGs;
   two new ones: `09_binomial_trees.jl` and `10_building_blocks.jl`.

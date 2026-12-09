@@ -41,7 +41,7 @@ end
     sim = Simulation(10, 50; method=ANTITHETIC)
     @test npaths(sim) == 100
     paths = asset_paths(sim, data, 1.0; rng=Xoshiro(1))
-    @test size(paths) == (11, 100)
+    @test size(paths) == (11, 100)             # one column per path, one row per step
     @test all(==(100.0), paths[1, :])
     # Antithetic pairs: column k and column 50 + k mirror each other's log-returns
     lr = log.(paths[2:end, :] ./ paths[1:(end - 1), :])
@@ -127,10 +127,25 @@ end
 @testset "Stratified sampling" begin
     data = MarketData(100.0, 0.05, 0.20, 0.0)
     call = EuropeanCall(100.0, 1.0)
+    bsm = price(call, BlackScholes(), data).price
     stratified = VarianceReduction(; draw=Stratified())
     model = RiskNeutralMonteCarlo(1, 10_000; method=stratified)
     r = price(call, model, data; rng=Xoshiro(5))
-    @test abs(r.price - price(call, BlackScholes(), data).price) < 0.05
+    @test abs(r.price - bsm) < 0.05
+
+    # The reported SE matches the actual spread of the estimate across runs.
+    # (Treating stratified draws as independent overstated it about 100-fold.)
+    for method in (stratified, VarianceReduction(Stratified(), Antithetic()))
+        model = RiskNeutralMonteCarlo(1, 2_000; method)
+        results = [price(call, model, data; rng=Xoshiro(seed)) for seed in 1:300]
+        spread = std([r.price for r in results])
+        @test isapprox(mean([r.se for r in results]), spread; rtol=0.25)
+    end
+
+    # Batches must divide the replicates evenly
+    @test_throws ArgumentError Simulation(1, 1_005; method=stratified)
+    @test_throws ArgumentError Stratified(; batches=1)
+    @test Stratified(; batches=20).batches == 20
 end
 
 @testset "Control variate" begin
