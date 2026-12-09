@@ -1,113 +1,124 @@
 # # Monte Carlo Pricing and Variance Reduction
 #
-# This example covers risk-neutral Monte Carlo pricing for European options
-# and demonstrates how variance reduction techniques — stratified sampling
-# and antithetic variates — reduce estimator standard error for a fixed
-# simulation budget.
+# This example covers risk-neutral Monte Carlo pricing for European options and
+# shows how stratified sampling and antithetic variates reduce the standard error
+# for a fixed simulation budget.
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 using Motoro
+using Printf
+using Random
 
 data = MarketData(100.0, 0.05, 0.20, 0.0)
 call = EuropeanCall(100.0, 1.0)
 
-bsm_price = price(call, BlackScholes(), data).price   # reference value ≈ 10.45
+bsm_price = price(call, BlackScholes(), data).price   # reference value ≈ 10.4506
 
 # ## Baseline Monte Carlo
 #
-# `RiskNeutralMonteCarlo(steps, reps)` simulates `reps` paths each of `steps`
-# time steps under the risk-neutral (Q) measure. The result is a
-# `SimulationResult` with a `.price` estimate and `.std` standard error.
+# `RiskNeutralMonteCarlo(steps, reps)` simulates `reps` independent replicates of
+# `steps` time steps under the risk-neutral measure (drift `rate - div`) and
+# averages the discounted payoff.
 #
-# For a European option only the terminal price matters, so `steps = 1`
-# is exact (one GBM step to expiry). More steps are needed for path-dependent
-# options.
+# For a European option only the terminal price matters, so `steps = 1` is exact
+# (one GBM step to expiry). Path-dependent options need more steps.
+#
+# Pass a seeded random number generator with `rng=` to make a run reproducible.
 
 mc = RiskNeutralMonteCarlo(1, 10_000)
-result = price(call, mc, data)
+result = price(call, mc, data; rng=Xoshiro(1))
 
-result.price   # close to BSM
-result.std     # standard error of the estimate
+result.price       # close to the Black-Scholes price
+result.se          # standard error of the estimate
+result.n_samples   # 10_000 independent samples
+result.n_paths     # 10_000 simulated paths
 
 # ## Variance reduction
 #
-# `VarianceReduction` composes a draw method with a pairing method.
-# The default (used when no method is supplied) is pseudo-random with no pairing.
+# `VarianceReduction` combines a draw method (`PseudoRandom`, `Stratified`) with a
+# pairing method (`NoPairing`, `Antithetic`). Use keywords to change either one;
+# `VarianceReduction()` is the pseudo-random, unpaired default.
 
 # ### Antithetic variates
 #
-# For each draw z, also simulate a path using -z. The negative correlation
-# between paired paths reduces variance. The `reps` budget is split evenly
-# between the two sets, so the effective path count is unchanged.
+# For each draw z, also simulate the path driven by -z, and average the pair into
+# one sample. `reps` counts the pairs, so `reps = 10_000` simulates 20_000 paths.
+# The result reports both numbers.
 
-av = VarianceReduction(PseudoRandom(), Antithetic())
-result_av = price(call, RiskNeutralMonteCarlo(1, 10_000, av), data)
+antithetic = VarianceReduction(; pairing=Antithetic())
+result_av = price(call, RiskNeutralMonteCarlo(1, 10_000; method=antithetic), data;
+                  rng=Xoshiro(1))
 
-result_av.price
-result_av.std    # lower than baseline
+result_av.se        # lower than the baseline
+result_av.n_paths   # 20_000: twice the baseline's simulation cost
 
 # ### Stratified sampling
 #
-# Divides [0, 1] into `reps` equal strata and draws one standard-normal
-# quantile per stratum (then shuffles). This ensures uniform coverage of
-# the draw distribution and further reduces variance.
+# Divides [0, 1] into `reps` equal strata and draws one standard-normal quantile
+# per stratum (then shuffles), so the draws cover the whole distribution evenly.
 
-strat = VarianceReduction(Stratified(), NoPairing())
-result_strat = price(call, RiskNeutralMonteCarlo(1, 10_000, strat), data)
-
-result_strat.price
-result_strat.std
+stratified = VarianceReduction(; draw=Stratified())
+result_strat = price(call, RiskNeutralMonteCarlo(1, 10_000; method=stratified), data;
+                     rng=Xoshiro(1))
+result_strat.se
 
 # ### Combined
 #
-# Stratified sampling and antithetic variates are independent and can be
-# used together.
+# The two techniques are independent and can be used together.
 
 combined = VarianceReduction(Stratified(), Antithetic())
-result_combined = price(call, RiskNeutralMonteCarlo(1, 10_000, combined), data)
+result_combined = price(call, RiskNeutralMonteCarlo(1, 10_000; method=combined), data;
+                        rng=Xoshiro(1))
+result_combined.se
 
-result_combined.price
-result_combined.std   # typically the lowest standard error of the four
-
-# ## Comparing standard errors
+# ## Comparing methods at the same cost
 #
-# Running each method at the same budget makes the variance reduction
-# clearly visible.
+# A fair comparison holds the number of simulated *paths* fixed. An antithetic
+# replicate costs two paths, so antithetic methods get half as many replicates.
 
 methods = [
-    ("Pseudo-random",              VarianceReduction(PseudoRandom(), NoPairing())),
-    ("Antithetic",                 VarianceReduction(PseudoRandom(), Antithetic())),
-    ("Stratified",                 VarianceReduction(Stratified(),   NoPairing())),
-    ("Stratified + antithetic",    VarianceReduction(Stratified(),   Antithetic())),
+    ("Pseudo-random", VarianceReduction()),
+    ("Antithetic", VarianceReduction(; pairing=Antithetic())),
+    ("Stratified", VarianceReduction(; draw=Stratified())),
+    ("Stratified + antithetic", VarianceReduction(Stratified(), Antithetic())),
 ]
 
-let reps = 10_000
+let n_paths = 10_000
+    @printf("%-25s %9s %9s %9s\n", "method", "price", "se", "paths")
     for (label, method) in methods
-        r = price(call, RiskNeutralMonteCarlo(1, reps, method), data)
-        println("$label:  price = $(round(r.price, digits=4)),  std = $(round(r.std, digits=4))")
+        reps = n_paths ÷ paths_per_replicate(method.pairing)
+        r = price(call, RiskNeutralMonteCarlo(1, reps; method), data; rng=Xoshiro(2))
+        @printf("%-25s %9.4f %9.4f %9d\n", label, r.price, r.se, r.n_paths)
     end
 end
 
-# ## Convergence with simulation budget
+# ## Convergence with the simulation budget
 #
-# Standard error scales as 1/√reps. Doubling reps halves the standard error.
+# The standard error falls like 1/√reps: four times the replicates halve it.
 
 let
-    for reps in [500, 1_000, 5_000, 10_000, 50_000, 100_000]
-        r = price(call, RiskNeutralMonteCarlo(1, reps), data)
-        println("reps = $reps:  std = $(round(r.std, digits=5))")
+    for reps in [1_000, 4_000, 16_000, 64_000]
+        r = price(call, RiskNeutralMonteCarlo(1, reps), data; rng=Xoshiro(3))
+        @printf("reps = %6d:  se = %.5f\n", reps, r.se)
     end
 end
 
 # ## Simulating asset paths directly
 #
-# `asset_paths` returns a matrix of size (reps, steps+1). Each row is one
-# simulated price path; column 1 is the initial spot price.
+# A `Simulation` describes how paths are generated. `asset_paths` returns a
+# `(steps + 1) × n_paths` matrix with **one path per column**: row 1 is the
+# initial spot and the last row holds the terminal prices.
 
-model = RiskNeutralMonteCarlo(52, 1_000)   # 52 weekly steps, 1000 paths
-paths = asset_paths(model, data.spot, data.rate, data.vol, call.expiry)
+sim = Simulation(52, 1_000)   # 52 weekly steps, 1_000 paths
+paths = asset_paths(sim, data, call.expiry; rng=Xoshiro(4))
 
-size(paths)        # (1000, 53)
-paths[1, :]        # first simulated path
-paths[:, end]      # terminal prices across all paths
+size(paths)     # (53, 1000)
+paths[:, 1]     # the first simulated path
+paths[end, :]   # terminal prices across all paths
+
+# `RiskNeutralMonteCarlo` is a shortcut: the model it returns holds a `Simulation`,
+# and `asset_paths(mc, data, expiry)` uses it. See `10_building_blocks.jl` for how
+# models are assembled from a simulation, a path valuation and an estimator.
+
+mc.simulation

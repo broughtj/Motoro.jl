@@ -1,5 +1,3 @@
-using Statistics
-
 """
     BetaMethod
 
@@ -13,11 +11,6 @@ abstract type BetaMethod end
     FixedBeta(beta) <: BetaMethod
 
 Use a fixed, user-supplied control variate coefficient.
-
-# Fields
-- `beta::Float64`: The control variate coefficient
-
-See also: [`OptimalBeta`](@ref), [`ControlVariate`](@ref)
 """
 struct FixedBeta <: BetaMethod
     beta::Float64
@@ -26,150 +19,108 @@ end
 """
     OptimalBeta <: BetaMethod
 
-Estimate the optimal control variate coefficient from the simulation itself.
-
-The optimal coefficient `β* = Cov(V, C) / Var(C)` minimises the variance of the
-adjusted estimator. It is computed from the same paths used for pricing, so it
-introduces a small in-sample bias that vanishes as `reps → ∞`.
-
-See also: [`FixedBeta`](@ref), [`ControlVariate`](@ref)
+Estimate the optimal coefficient `β* = Cov(V, C) / Var(C)` from the simulation
+itself. It is computed from the same samples used for pricing, so it introduces a
+small in-sample bias that vanishes as `reps → ∞`.
 """
 struct OptimalBeta <: BetaMethod end
 
-compute_beta(b::FixedBeta, V, C) = b.beta
-compute_beta(::OptimalBeta, V, C) = cov(V, C) / var(C)
-
+compute_beta(method::FixedBeta, samples, controls) = method.beta
+compute_beta(::OptimalBeta, samples, controls) = cov(samples, controls) / var(controls)
 
 """
-    ControlVariate(option[, beta])
+    ControlVariate(option[, beta]) <: Estimator
 
-Pairs a control variate option with a coefficient strategy.
+Control variate estimator. The control `option` is valued on the same paths as the
+target and its Black-Scholes price centres the correction:
 
-The `option` must have a closed-form BSM price (i.e. support
-`price(option, BlackScholes(), data)`). Its payoffs are evaluated on the same
-simulated paths as the target option, and the known analytical price is used to
-centre the correction.
+    V̂_cv = mean(V - β (C - C_BSM))
 
-# Arguments
-- `option`: The control variate option (e.g. [`EuropeanCall`](@ref))
-- `beta`: Either a `Float64` (→ [`FixedBeta`](@ref)) or a [`BetaMethod`](@ref).
-  Defaults to [`OptimalBeta`](@ref).
+`option` must have a Black-Scholes price (`price(option, BlackScholes(), data)`)
+and the same expiry as the target. `beta` is a `Real` (→ [`FixedBeta`](@ref)) or a
+[`BetaMethod`](@ref); the default is [`OptimalBeta`](@ref).
+
+The BSM price is the control's exact mean only under [`GeometricBrownianMotion`](@ref)
+and [`RiskNeutral`](@ref), so a [`MonteCarlo`](@ref) model with other dynamics is
+rejected when it is built.
 
 # Examples
 ```julia
 atm = EuropeanCall(100.0, 1.0)
-
-ControlVariate(atm)       # optimal β (default)
-ControlVariate(atm, 1.0)  # fixed β = 1
+ControlVariate(atm)        # optimal β (default)
+ControlVariate(atm, 1.0)   # fixed β = 1
 ```
-
-See also: [`ControlVariateMonteCarlo`](@ref), [`BetaMethod`](@ref)
 """
-struct ControlVariate{O, B<:BetaMethod}
+struct ControlVariate{O<:AbstractOption,B<:BetaMethod} <: Estimator
     option::O
     beta::B
+
+    function ControlVariate(option::O, beta::B) where {O<:AbstractOption,B<:BetaMethod}
+        _check_mc_exercise(ExerciseStyle(option))
+        hasmethod(price, Tuple{O,BlackScholes,MarketData}) || throw(ArgumentError(
+            "the control $(nameof(O)) needs a Black-Scholes price",
+        ))
+        return new{O,B}(option, beta)
+    end
 end
 
-ControlVariate(option) = ControlVariate(option, OptimalBeta())
-ControlVariate(option, beta::Real) = ControlVariate(option, FixedBeta(Float64(beta)))
-
+ControlVariate(option::AbstractOption) = ControlVariate(option, OptimalBeta())
+ControlVariate(option::AbstractOption, beta::Real) = ControlVariate(option, FixedBeta(beta))
 
 """
-    ControlVariateMonteCarlo(steps, reps, control[, method])
+    ControlVariateMonteCarlo(steps, reps, control::ControlVariate;
+                             method = VarianceReduction())
 
-Monte Carlo pricing model with a control variate for variance reduction.
-
-Generates paths under the risk-neutral (Q) measure and evaluates both the
-target option and the control variate on the same paths. The adjusted estimator
-
-    V̂_cv = mean(V - β·(C - C_BSM))
-
-has the same expectation as the plain estimator but lower variance. The degree
-of reduction depends on the correlation between the two payoffs and the choice of β.
-
-# Fields
-- `steps::Int`: Number of time steps per path
-- `reps::Int`: Number of simulation paths
-- `method::VarianceReductionMethod`: Draw and pairing strategy
-- `control::ControlVariate`: The control variate option and beta coefficient strategy
+Risk-neutral Monte Carlo model under [`GeometricBrownianMotion`](@ref) with a
+[`ControlVariate`](@ref) estimator.
 
 # Examples
 ```julia
 data = MarketData(100.0, 0.05, 0.25, 0.0)
 target = CashOrNothingCall(100.0, 1.0, 1.0)
-
 cv = ControlVariate(EuropeanCall(100.0, 1.0))
-price(target, ControlVariateMonteCarlo(1, 10_000, cv), data)
 
-cv = ControlVariate(EuropeanCall(100.0, 1.0), 1.0)
 price(target, ControlVariateMonteCarlo(1, 10_000, cv), data)
 ```
-
-See also: [`ControlVariate`](@ref), [`RiskNeutralMonteCarlo`](@ref)
 """
-struct ControlVariateMonteCarlo{CV<:ControlVariate} <: MonteCarlo
-    steps::Int
-    reps::Int
-    method::VarianceReductionMethod
-    control::CV
-    dynamics::AssetDynamics
+function ControlVariateMonteCarlo(
+    steps::Integer, reps::Integer, control::ControlVariate;
+    method::VarianceReduction=VarianceReduction(),
+)
+    simulation = Simulation(steps, reps; method)
+    return MonteCarlo(simulation, DiscountedPayoff(), control)
 end
 
-ControlVariateMonteCarlo(steps::Int, reps::Int, control::ControlVariate) =
-    ControlVariateMonteCarlo(steps, reps,
-        VarianceReduction(PseudoRandom(), NoPairing()), control, GeometricBrownianMotion())
+function _check_estimator(::ControlVariate, ::DiscountedPayoff, sim::Simulation)
+    return _check_control_dynamics(sim.dynamics)
+end
+function _check_estimator(::ControlVariate, valuation::PathValuation, ::Simulation)
+    throw(ArgumentError(
+        "a control variate needs DiscountedPayoff, not $(nameof(typeof(valuation)))",
+    ))
+end
 
-ControlVariateMonteCarlo(steps::Int, reps::Int, control::ControlVariate,
-        method::VarianceReductionMethod) =
-    ControlVariateMonteCarlo(steps, reps, method, control, GeometricBrownianMotion())
+_check_control_dynamics(::GeometricBrownianMotion) = nothing
+function _check_control_dynamics(dynamics::AssetDynamics)
+    throw(ArgumentError(
+        "the control's Black-Scholes price is its mean only under " *
+        "GeometricBrownianMotion, not $(nameof(typeof(dynamics)))",
+    ))
+end
 
-ControlVariateMonteCarlo(steps::Int, reps::Int, control::ControlVariate,
-        dynamics::AssetDynamics) =
-    ControlVariateMonteCarlo(steps, reps,
-        VarianceReduction(PseudoRandom(), NoPairing()), control, dynamics)
+function _check_estimator_option(cv::ControlVariate, option::AbstractOption)
+    cv.option.expiry == option.expiry || throw(ArgumentError(
+        "control expiry ($(cv.option.expiry)) must equal the option expiry " *
+        "($(option.expiry))",
+    ))
+    return nothing
+end
 
-
-# Internal: collect undiscounted payoffs for a target option from simulated paths.
-# Terminal-price options (vanilla, binary) use only paths[:, end].
-# Path-dependent options (lookback, Asian) use the full row.
-_collect_payoffs(option::Union{VanillaOption, BinaryOption}, paths) =
-    payoff.(option, paths[:, end])
-_collect_payoffs(option::ExoticOption, paths) =
-    [payoff(option, row) for row in eachrow(paths)]
-
-
-"""
-    price(option, model::ControlVariateMonteCarlo, data::MarketData)
-
-Price an option via Monte Carlo with a control variate.
-
-Works for vanilla, binary, and path-dependent exotic options as targets.
-The control variate option must support `price(cv, BlackScholes(), data)`.
-
-# Arguments
-- `option`: The target option (any vanilla, binary, or path-dependent exotic option)
-- `model::ControlVariateMonteCarlo`: Simulation parameters including the control variate
-- `data::MarketData`: Market parameters (spot, rate, vol, div)
-
-# Returns
-A [`SimulationResult`](@ref) with the CV-adjusted mean price and its standard error.
-
-See also: [`ControlVariateMonteCarlo`](@ref), [`ControlVariate`](@ref)
-"""
-function price(option, model::ControlVariateMonteCarlo, data::MarketData)
-    (; expiry) = option
-    (; spot, rate, vol) = data
-    (; control) = model
-
-    c_bsm = price(control.option, BlackScholes(), data).price
-
-    paths = asset_paths(model, spot, rate, vol, expiry)
-    disc = exp(-rate * expiry)
-
-    V = disc .* _collect_payoffs(option, paths)
-    C = disc .* payoff.(control.option, paths[:, end])
-    beta = compute_beta(control.beta, V, C)
-    V_cv = V .- beta .* (C .- c_bsm)
-
-    return SimulationResult(mean(V_cv), std(V_cv) / sqrt(model.reps))
+function estimate(cv::ControlVariate, samples, option, paths, model, data)
+    (; simulation) = model
+    control_values = path_values(DiscountedPayoff(), cv.option, paths, simulation, data)
+    controls = collapse_pairs(simulation.method.pairing, control_values)
+    control_mean = price(cv.option, BlackScholes(), data).price
+    beta = compute_beta(cv.beta, samples, controls)
+    return _result(samples .- beta .* (controls .- control_mean), paths)
 end
