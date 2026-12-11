@@ -1,319 +1,136 @@
-using LinearAlgebra
-using Statistics
-
 """
-    HedgeStrategy
+    HedgeStrategy <: PathValuation
 
-Abstract type for hedging strategies used with [`HedgedMonteCarlo`](@ref).
+Abstract type for hedging strategies. Valuing a path with a hedge strategy gives
+the present value of the cost of writing the option and running the hedge along
+that path; its mean converges to the option price as the hedge becomes continuous.
 
 Concrete subtypes: [`StopLoss`](@ref), [`DeltaHedge`](@ref)
+
+See also: [`HedgedMonteCarlo`](@ref)
 """
-abstract type HedgeStrategy end
-
-"""
-    HedgedMonteCarlo(steps, reps, strategy[, method])
-
-Monte Carlo simulation model for estimating the cost of a hedging strategy under
-the real-world (P) measure. Asset paths are simulated using the strategy's drift
-rather than the risk-free rate.
-
-# Fields
-- `steps::Int`: Number of time steps per simulation path
-- `reps::Int`: Number of simulation paths (replications)
-- `method::VarianceReductionMethod`: Variance reduction strategy (default: `PseudoRandom`
-  with `NoPairing`)
-- `strategy::HedgeStrategy`: The hedging strategy to evaluate (e.g., [`StopLoss`](@ref))
-
-# Examples
-```julia
-data = MarketData(41.0, 0.08, 0.30, 0.0)
-call = EuropeanCall(40.0, 1.0)
-
-price(call, HedgedMonteCarlo(100, 10_000, StopLoss(0.10)), data)
-```
-
-See also: [`MonteCarlo`](@ref), [`RiskNeutralMonteCarlo`](@ref), [`HedgeStrategy`](@ref),
-[`StopLoss`](@ref)
-"""
-struct HedgedMonteCarlo{S<:HedgeStrategy} <: MonteCarlo
-    steps::Int
-    reps::Int
-    method::VarianceReductionMethod
-    strategy::S
-    dynamics::AssetDynamics
-end
-
-function HedgedMonteCarlo(steps::Int, reps::Int, strategy::HedgeStrategy)
-    return HedgedMonteCarlo(
-        steps,
-        reps,
-        VarianceReduction(PseudoRandom(), NoPairing()),
-        strategy,
-        GeometricBrownianMotion(),
-    )
-end
-
-function HedgedMonteCarlo(
-    steps::Int, reps::Int, strategy::HedgeStrategy, method::VarianceReductionMethod
-)
-    return HedgedMonteCarlo(steps, reps, method, strategy, GeometricBrownianMotion())
-end
-
-function HedgedMonteCarlo(
-    steps::Int, reps::Int, strategy::HedgeStrategy, dynamics::AssetDynamics
-)
-    return HedgedMonteCarlo(
-        steps, reps, VarianceReduction(PseudoRandom(), NoPairing()), strategy, dynamics
-    )
-end
+abstract type HedgeStrategy <: PathValuation end
 
 """
-    StopLoss(mu) <: HedgeStrategy
+    StopLoss <: HedgeStrategy
 
-Stop-loss hedging strategy. Holds the underlying whenever the spot is at or above
-the strike and holds cash otherwise. The drift `mu` is the real-world (P-measure)
-expected return used when simulating asset paths.
-
-# Fields
-- `mu::Float64`: Expected drift of the underlying asset (annualized, as decimal)
-
-# Examples
-```julia
-data = MarketData(41.0, 0.08, 0.30, 0.0)
-call = EuropeanCall(40.0, 1.0)
-
-price(call, HedgedMonteCarlo(100, 10_000, StopLoss(0.10)), data)
-```
-
-See also: [`HedgeStrategy`](@ref), [`HedgedMonteCarlo`](@ref)
+Stop-loss hedge of a written European call: hold one share whenever the spot is
+at or above the strike and none otherwise. Calls only.
 """
-struct StopLoss <: HedgeStrategy
-    mu::Float64
-end
+struct StopLoss <: HedgeStrategy end
 
 """
-    price(option::EuropeanOption, model::HedgedMonteCarlo{StopLoss}, data::MarketData)
+    DeltaHedge <: HedgeStrategy
 
-Estimate the cost of a stop-loss hedging strategy for a European option via Monte Carlo.
-
-Simulates asset paths under the real-world drift `model.strategy.mu` and tracks the
-cash flows of a stop-loss hedge: buying the underlying when the spot crosses above the
-strike and selling when it crosses below. The present value of all cash flows
-(including terminal delivery) is averaged across paths.
-
-# Arguments
-- `option::EuropeanOption`: The option contract being hedged
-- `model::HedgedMonteCarlo{StopLoss}`: Simulation model with stop-loss strategy
-- `data::MarketData`: Market parameters (spot, rate, vol, div)
-
-# Returns
-A [`SimulationResult`](@ref) with the mean hedging cost and its standard error.
-
-# Examples
-```julia
-data = MarketData(41.0, 0.08, 0.30, 0.0)
-call = EuropeanCall(40.0, 1.0)
-
-result = price(call, HedgedMonteCarlo(100, 10_000, StopLoss(0.10)), data)
-result.price  # mean hedge cost
-result.std    # standard error
-```
-
-See also: [`StopLoss`](@ref), [`HedgedMonteCarlo`](@ref), [`SimulationResult`](@ref)
+Delta hedge of a written European call or put: at each step hold the BSM delta for
+the current spot and remaining time, and settle the payoff at expiry.
 """
-function price(option::EuropeanOption, model::HedgedMonteCarlo{StopLoss}, data::MarketData)
-    (; strike, expiry) = option
-    (; steps, reps, method, strategy) = model
-    (; mu) = strategy
-    (; spot, rate, vol, div) = data
-
-    dt = expiry / steps
-    dfs = exp.(-rate * collect(0:steps) * dt)
-    cost = zeros(reps)
-    paths = asset_paths(model, spot, mu, vol, expiry)
-
-    for k in 1:reps
-        cash_flows = zeros(steps + 1)
-
-        if paths[k, 1] >= strike
-            covered = 1
-            cash_flows[1] = -paths[k, 1]
-        else
-            covered = 0
-        end
-
-        for t in 2:(steps + 1)
-            if (covered == 1) && (paths[k, t] < strike)
-                covered = 0
-                cash_flows[t] = paths[k, t]
-            elseif (covered == 0) && (paths[k, t] > strike)
-                covered = 1
-                cash_flows[t] = -paths[k, t]
-            end
-        end
-
-        if paths[k, end] >= strike
-            cash_flows[end] += strike
-        end
-
-        cost[k] = -dot(dfs, cash_flows)
-    end
-
-    return SimulationResult(mean(cost), std(cost) / sqrt(reps))
-end
+struct DeltaHedge <: HedgeStrategy end
 
 """
-    DeltaHedge(mu) <: HedgeStrategy
+    HedgedMonteCarlo(steps, reps, strategy::HedgeStrategy, measure::Measure;
+                     method = VarianceReduction(), dynamics = GeometricBrownianMotion())
 
-Delta hedging strategy that simulates the cost of continuously rebalancing a
-BSM delta hedge under the real-world (P) measure.
+Monte Carlo model estimating the cost of a hedging strategy. Paths are usually
+simulated under the [`RealWorld`](@ref) measure, which carries the expected return.
 
-At each time step the BSM delta is computed for the current spot and remaining
-time, and the cash flows from rebalancing the hedge portfolio are tracked. The
-expected discounted cost converges to the BSM price as `steps → ∞`, analogous to
-[`StopLoss`](@ref) but with a smoother position that rebalances continuously.
-
-# Fields
-- `mu::Float64`: Real-world drift of the underlying asset (annualized, as decimal)
+Dividend income on the shares held is not modelled yet, so pricing with
+`data.div ≠ 0` throws an `ArgumentError`.
 
 # Examples
 ```julia
 data = MarketData(50.0, 0.05, 0.40, 0.0)
-call = EuropeanCall(52.0, 5/12)
+call = EuropeanCall(52.0, 5 / 12)
 
-price(call, HedgedMonteCarlo(100, 10_000, DeltaHedge(0.10)), data)
+price(call, HedgedMonteCarlo(100, 10_000, DeltaHedge(), RealWorld(0.10)), data)
+price(call, HedgedMonteCarlo(100, 10_000, StopLoss(), RealWorld(0.10)), data)
 ```
-
-See also: [`HedgeStrategy`](@ref), [`HedgedMonteCarlo`](@ref), [`StopLoss`](@ref)
 """
-struct DeltaHedge <: HedgeStrategy
-    mu::Float64
-end
-
-"""
-    price(option::EuropeanCall, model::HedgedMonteCarlo{DeltaHedge}, data::MarketData)
-
-Estimate the cost of a delta hedging strategy for a European call via Monte Carlo.
-
-Simulates asset paths under the real-world drift `model.strategy.mu` and tracks
-the cash flows of a continuously rebalanced delta hedge. At each step the BSM
-delta is computed and the portfolio is rebalanced; at expiry the option delivery
-is settled against the final hedge position.
-
-# Arguments
-- `option::EuropeanCall`: The call option being hedged
-- `model::HedgedMonteCarlo{DeltaHedge}`: Simulation model with delta hedge strategy
-- `data::MarketData`: Market parameters (spot, rate, vol, div)
-
-# Returns
-A [`SimulationResult`](@ref) with the mean hedging cost and its standard error.
-
-# Examples
-```julia
-data = MarketData(50.0, 0.05, 0.40, 0.0)
-call = EuropeanCall(52.0, 5/12)
-
-result = price(call, HedgedMonteCarlo(100, 10_000, DeltaHedge(0.10)), data)
-result.price   # mean hedge cost (converges to BSM price as steps → ∞)
-result.std     # standard error
-```
-
-See also: [`DeltaHedge`](@ref), [`HedgedMonteCarlo`](@ref), [`SimulationResult`](@ref)
-"""
-function price(option::EuropeanCall, model::HedgedMonteCarlo{DeltaHedge}, data::MarketData)
-    (; strike, expiry) = option
-    (; steps, reps, method, strategy) = model
-    (; mu) = strategy
-    (; spot, rate, vol, div) = data
-
-    dt = expiry / steps
-    dfs = exp.(-rate * collect(0:steps) * dt)
-    cost = zeros(reps)
-
-    paths = asset_paths(model, spot, mu, vol, expiry)
-
-    for k in 1:reps
-        path = paths[k, :]
-        position = 0.0
-        cash_flows = zeros(steps + 1)
-
-        for j in 1:steps
-            tau = expiry - (j - 1) * dt
-            mkt = MarketData(path[j], data.rate, data.vol, data.div)
-            delta_t = delta(EuropeanCall(option.strike, tau), BlackScholes(), mkt)
-            cash_flows[j] = (position - delta_t) * path[j]
-            position = delta_t
-        end
-
-        # Settle delivery at expiry
-        if path[end] > strike
-            cash_flows[end] = strike - (1.0 - position) * path[end]
-        else
-            cash_flows[end] = position * path[end]
-        end
-
-        cost[k] = -dot(dfs, cash_flows)
-    end
-
-    return SimulationResult(mean(cost), std(cost) / sqrt(reps))
-end
-
-# Internal: apply the stationary bootstrap resampling scheme to `indices` in-place.
-# On each step, the block continues (indices[i] = indices[i-1] + 1) with
-# probability 1-p, or a new block starts at a fresh random index with
-# probability p. Indices wrap around at n_hist to stay within the history.
-function _stationary_bootstrap_sample!(
-    indices::Vector{Int}, u::Vector{Float64}, p::Float64, n_hist::Int
+function HedgedMonteCarlo(
+    steps::Integer,
+    reps::Integer,
+    strategy::HedgeStrategy,
+    measure::Measure;
+    method::VarianceReduction=VarianceReduction(),
+    dynamics::AssetDynamics=GeometricBrownianMotion(),
 )
-    for i in 2:length(indices)
-        if u[i] > p
-            indices[i] = indices[i - 1] + 1
-            if indices[i] > n_hist
-                indices[i] = 1
-            end
-        end
-    end
-    return indices
+    simulation = Simulation(steps, reps; method, dynamics, measure)
+    return MonteCarlo(simulation, strategy, SampleMean())
 end
 
-"""
-    asset_paths(method, dynamics::StationaryBootstrap, model::HedgedMonteCarlo, ...)
+_check_supported(::StopLoss, ::EuropeanCall, data::MarketData) = _check_no_dividend(data)
+function _check_supported(::DeltaHedge, ::EuropeanOption, data::MarketData)
+    return _check_no_dividend(data)
+end
 
-Generate asset price paths by resampling from historical log-returns using the
-stationary bootstrap.
+function _check_no_dividend(data::MarketData)
+    iszero(data.div) || throw(ArgumentError(
+        "hedging does not model dividend income on the shares held yet; use div = 0",
+    ))
+    return nothing
+end
 
-Restricted to [`HedgedMonteCarlo`](@ref) because the resampled paths reflect the
-real-world (P) return distribution. The `method` argument is accepted for dispatch
-consistency but has no effect — variance reduction does not apply to bootstrap
-resampling.
+# Discount factors for t = 0, dt, …, steps * dt.
+_discount_factors(rate, dt, steps) = exp.(-rate .* dt .* (0:steps))
 
-See also: [`StationaryBootstrap`](@ref), [`HistoricalData`](@ref)
-"""
-function asset_paths(
-    method::VarianceReduction,
-    bs::StationaryBootstrap,
-    model::HedgedMonteCarlo,
-    spot,
-    rate,
-    vol,
-    expiry,
+function path_values(
+    ::StopLoss, option::EuropeanCall, paths::AbstractMatrix, sim::Simulation,
+    data::MarketData,
 )
-    (; steps, reps) = model
-    returns = bs.data.returns
-    n_hist = length(returns)
-    p = 1.0 / bs.mean_block_length
+    dfs = _discount_factors(data.rate, option.expiry / sim.steps, sim.steps)
+    return [
+        _stop_loss_cost(view(paths, :, col), option.strike, dfs) for col in axes(paths, 2)
+    ]
+end
 
-    paths = zeros(reps, steps + 1)
-    paths[:, 1] .= spot
-
-    for k in 1:reps
-        indices = rand(1:n_hist, steps)
-        u = rand(steps)
-        _stationary_bootstrap_sample!(indices, u, p, n_hist)
-        for j in 1:steps
-            paths[k, j + 1] = paths[k, j] * exp(returns[indices[j]])
+# Present value of the stop-loss cash flows of the option writer.
+function _stop_loss_cost(path, strike, dfs)
+    covered = path[1] >= strike
+    pv = covered ? -path[1] : zero(path[1])
+    for t in 2:length(path)
+        if covered && path[t] < strike
+            covered = false
+            pv += dfs[t] * path[t]
+        elseif !covered && path[t] > strike
+            covered = true
+            pv -= dfs[t] * path[t]
         end
     end
+    if path[end] >= strike
+        pv += dfs[end] * strike    # the share is delivered for the strike
+    end
+    return -pv
+end
 
-    return paths
+function path_values(
+    ::DeltaHedge, option::EuropeanOption, paths::AbstractMatrix, sim::Simulation,
+    data::MarketData,
+)
+    dt = option.expiry / sim.steps
+    dfs = _discount_factors(data.rate, dt, sim.steps)
+    return [
+        _delta_hedge_cost(option, view(paths, :, col), dt, dfs, data) for
+        col in axes(paths, 2)
+    ]
+end
+
+# Present value of the delta-hedging cash flows of the option writer: buy or sell
+# shares to hold the BSM delta at each step, then liquidate the position and pay
+# the payoff at expiry. For a call the last cash flow equals the delivery
+# settlement K - (1 - Δ) S_T when S_T > K.
+function _delta_hedge_cost(option, path, dt, dfs, data::MarketData)
+    (; rate, vol, div) = data
+    position = zero(eltype(path))
+    pv = zero(eltype(path))
+    for j in 1:(length(path) - 1)
+        spot = path[j]
+        tau = option.expiry - (j - 1) * dt
+        market = MarketData(spot, rate, vol, div)
+        target = delta(_with_expiry(option, tau), BlackScholes(), market)
+        pv += dfs[j] * (position - target) * spot
+        position = target
+    end
+    terminal = path[end]
+    pv += dfs[end] * (position * terminal - payoff(option, terminal))
+    return -pv
 end

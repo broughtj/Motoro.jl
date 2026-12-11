@@ -1,95 +1,99 @@
-# # Pricing the McDonald European Call Three Ways
+# # Pricing the McDonald European Call Four Ways
 #
-# This example prices the standard "McDonald" European call — the canonical
-# example from McDonald, *Derivatives Markets* (S=41, K=40, r=8%, σ=30%, T=1)
-# — using three different machineries in `Motoro`:
+# The standard call from McDonald, *Derivatives Markets* (S = 41, K = 40, r = 8%,
+# σ = 30%, T = 1), priced with four of Motoro's models:
 #
-#   1. Black-Scholes-Merton closed form          (exact, Q measure)
-#   2. Risk-neutral Monte Carlo                  (simulated, Q measure)
-#   3. Stationary bootstrap delta hedge          (empirical, P measure)
+#   1. Black-Scholes-Merton closed form      (exact, risk-neutral measure)
+#   2. Binomial tree                         (lattice, risk-neutral measure)
+#   3. Risk-neutral Monte Carlo              (simulated, risk-neutral measure)
+#   4. Stationary bootstrap delta hedge      (empirical, real-world measure)
 #
-# The first two price the option directly under the risk-neutral measure. The
-# third is conceptually different: `StationaryBootstrap` resamples *historical*
-# returns under the real-world (P) measure, so it cannot be used with
-# `RiskNeutralMonteCarlo` (that pairing raises a `MethodError` by design). The
-# bootstrap reaches the option value indirectly, through the cost of a delta
-# hedge — which converges to the BSM price as the rebalancing grid is refined,
-# independent of the drift.
+# The first three price the option directly under the risk-neutral measure. The
+# fourth is different: `StationaryBootstrap` resamples historical returns, which
+# follow the real-world measure, so it reaches the option value through the cost
+# of a delta hedge. That cost converges to the Black-Scholes price as the hedge
+# is rebalanced more often, whatever the drift.
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 using Motoro
+using Printf
 using Random
-using Statistics
 
-# Reproducible draws for the synthetic history and the Monte Carlo runs.
-Random.seed!(20260603)
+# Every random step takes an explicit generator, so the whole script is
+# reproducible without touching the global random state.
+rng = Xoshiro(20260603)
 
 # ## The McDonald contract and market
-#
-# Spot 41, strike 40, 8% risk-free rate, 30% volatility, one year, no dividend.
 
 data = MarketData(41.0, 0.08, 0.30, 0.0)
 call = EuropeanCall(40.0, 1.0)
 
 # ## 1. Black-Scholes-Merton
 #
-# The exact closed-form benchmark. Every other method is judged against this.
+# The exact benchmark every other method is judged against.
 
 bsm = price(call, BlackScholes(), data)
 println("1. Black-Scholes-Merton")
-println("   price = $(round(bsm.price, digits=4))")
+@printf("   price = %.4f\n", bsm.price)   # ≈ 6.9610
 
-# ## 2. Risk-neutral Monte Carlo
+# ## 2. Binomial tree
 #
-# Simulate GBM paths under the risk-free drift and average the discounted
-# terminal payoff. For a path-independent European option a single time step
-# is sufficient, but we use a finer grid here to mirror the bootstrap setup.
-# `SimulationResult` carries the standard error alongside the estimate.
+# McDonald's forward tree. Three steps reproduce the textbook figure (7.0739);
+# 500 steps are within a cent of Black-Scholes.
 
-rnmc = price(call, RiskNeutralMonteCarlo(252, 100_000), data)
-println("\n2. Risk-neutral Monte Carlo (steps=252, reps=100_000)")
-println("   price = $(round(rnmc.price, digits=4))  ± $(round(rnmc.std, digits=4))")
+tree_3 = price(call, BinomialModel(3, ForwardTree()), data)
+tree_500 = price(call, BinomialModel(500, ForwardTree()), data)
+println("\n2. Binomial tree (forward tree)")
+@printf("   3 steps:   %.4f\n", tree_3.price)
+@printf("   500 steps: %.4f\n", tree_500.price)
 
-# ## 3. Stationary bootstrap delta hedge
+# ## 3. Risk-neutral Monte Carlo
 #
-# `StationaryBootstrap` draws paths from a historical return series rather than
-# from a parametric model. We have no real price file for this synthetic
-# contract, so we manufacture five years of daily "history" from GBM at the
-# same 30% volatility. Because delta-hedge replication cost is drift-independent,
-# the real-world drift `mu` used to build the history (and passed to
-# `DeltaHedge`) does not bias the result — it only needs the volatility to match.
+# Simulate GBM paths with drift r - δ and average the discounted payoff. One step
+# would be exact for a European option; 252 steps mirror the bootstrap below.
 
-mu    = 0.10                 # real-world (P-measure) drift — NOT the risk-free rate
-sigma = data.vol
+rnmc = price(call, RiskNeutralMonteCarlo(252, 50_000), data; rng)
+println("\n3. Risk-neutral Monte Carlo (steps = 252, reps = 50_000)")
+@printf("   price = %.4f ± %.4f\n", rnmc.price, rnmc.se)
 
-# Build the history with the package's own GBM path generator rather than
-# hand-rolling the Euler step. `asset_paths` runs on any `MonteCarlo` model and
-# treats its drift argument as whatever measure you feed it — here the real-world
-# `mu`. We ask for a single path (`reps = 1`) covering `n_years` of daily steps;
-# with `expiry = n_years` the internal time step is exactly 1/252.
+# ## 4. Stationary bootstrap delta hedge
+#
+# There is no real price file for this textbook stock, so we manufacture five
+# years of daily "history" from GBM at the same 30% volatility, simulated under
+# the real-world measure with expected return `mu`. Delta-hedge cost does not
+# depend on the drift, so `mu` does not bias the result; only the volatility needs
+# to match.
 
-n_years   = 5
-n_hist    = 252 * n_years
-generator = RiskNeutralMonteCarlo(n_hist, 1)
-hist_path = asset_paths(generator, data.spot, mu, sigma, float(n_years))[1, :]
+real_world = RealWorld(0.10)   # real-world expected return, not the risk-free rate
+
+n_years = 5
+history_sim = Simulation(252 * n_years, 1; measure=real_world)   # one daily path
+hist_path = asset_paths(history_sim, data, n_years; rng)[:, 1]
 
 hist = HistoricalData(log_returns(hist_path))
-bs   = StationaryBootstrap(hist, 20)   # ~20-day mean block length
+bs = StationaryBootstrap(hist, 20)   # ~20-day mean block length
 
-# The bootstrap is restricted to `HedgedMonteCarlo`. The reported price is the
-# mean discounted cost of running a continuously rebalanced BSM delta hedge
-# along bootstrapped paths; it converges to the option's fair value.
+# The bootstrap needs the real-world measure; `RiskNeutralMonteCarlo` cannot use it
+# (building such a simulation throws an `ArgumentError`). The price is the mean
+# discounted cost of a daily-rebalanced delta hedge along bootstrapped paths.
 
-boot = price(call, HedgedMonteCarlo(252, 20_000, DeltaHedge(mu), bs), data)
-println("\n3. Stationary bootstrap delta hedge (steps=252, reps=20_000)")
-println("   price = $(round(boot.price, digits=4))  ± $(round(boot.std, digits=4))")
+boot_model = HedgedMonteCarlo(252, 20_000, DeltaHedge(), real_world; dynamics=bs)
+boot = price(call, boot_model, data; rng)
+println("\n4. Stationary bootstrap delta hedge (steps = 252, reps = 20_000)")
+@printf("   price = %.4f ± %.4f\n", boot.price, boot.se)
 
 # ## Summary
 #
-# All three should agree with the BSM benchmark to within Monte Carlo error.
+# The three risk-neutral methods agree with Black-Scholes to within simulation
+# and tree error. The bootstrap can differ by more than its standard error: its
+# `se` measures only the resampling noise given this one history, not the luck of
+# the history itself. Five years of simulated returns never have a realized
+# volatility of exactly 30%, and the hedge cost follows the realized volatility.
+# A longer history narrows the gap (see `07_bootstrap.jl`).
 
 println("\n--- Summary (McDonald call) ---")
-println("  Black-Scholes-Merton:        $(round(bsm.price, digits=4))")
-println("  Risk-neutral Monte Carlo:    $(round(rnmc.price, digits=4))  ± $(round(rnmc.std, digits=4))")
-println("  Stationary bootstrap hedge:  $(round(boot.price, digits=4))  ± $(round(boot.std, digits=4))")
+@printf("  Black-Scholes-Merton:        %.4f\n", bsm.price)
+@printf("  Binomial (500 steps):        %.4f\n", tree_500.price)
+@printf("  Risk-neutral Monte Carlo:    %.4f ± %.4f\n", rnmc.price, rnmc.se)
+@printf("  Stationary bootstrap hedge:  %.4f ± %.4f\n", boot.price, boot.se)

@@ -1,5 +1,3 @@
-using DelimitedFiles
-
 """
     HistoricalData
 
@@ -22,6 +20,16 @@ See also: [`log_returns`](@ref), [`StationaryBootstrap`](@ref)
 """
 struct HistoricalData
     returns::Vector{Float64}
+
+    function HistoricalData(returns::AbstractVector{<:Real})
+        isempty(returns) && throw(ArgumentError("HistoricalData needs at least one return"))
+        all(isfinite, returns) ||
+            throw(ArgumentError(
+                "HistoricalData returns must all be finite " *
+                "(check for zero or missing prices)",
+            ))
+        return new(collect(Float64, returns))
+    end
 end
 
 """
@@ -43,7 +51,7 @@ See also: [`HistoricalData`](@ref)
 log_returns(prices::AbstractVector{<:Real}) = diff(log.(float.(prices)))
 
 """
-    HistoricalData(filepath::String; col=1, header=true)
+    HistoricalData(filepath::AbstractString; col=1, header=true)
 
 Load historical prices from a delimited (CSV) file and construct a `HistoricalData`.
 
@@ -51,7 +59,7 @@ Prices are read from the specified column and converted to log-returns via
 [`log_returns`](@ref). Expects one price observation per row.
 
 # Arguments
-- `filepath::String`: Path to the CSV file
+- `filepath::AbstractString`: Path to the CSV file
 - `col::Int`: Column index containing prices (default: `1`)
 - `header::Bool`: Whether the file has a header row to skip (default: `true`)
 
@@ -64,7 +72,7 @@ hist = HistoricalData("raw.csv"; header=false) # no header row
 
 See also: [`log_returns`](@ref)
 """
-function HistoricalData(filepath::String; col::Int=1, header::Bool=true)
+function HistoricalData(filepath::AbstractString; col::Integer=1, header::Bool=true)
     raw = readdlm(filepath, ',', Any; header=header)
     data = header ? first(raw) : raw
     return HistoricalData(log_returns(Float64.(data[:, col])))

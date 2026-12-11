@@ -1,11 +1,24 @@
 """
-    VanillaOption
+    AbstractOption
+
+Root of every option contract type. All options are treated as scalars in
+broadcasting, so `payoff.(option, spots)` works for any option.
+
+See also: [`VanillaOption`](@ref), [`ExoticOption`](@ref), [`PayoffStyle`](@ref),
+[`ExerciseStyle`](@ref)
+"""
+abstract type AbstractOption end
+
+Base.broadcastable(option::AbstractOption) = Ref(option)
+
+"""
+    VanillaOption <: AbstractOption
 
 Abstract base type for all vanilla option contracts.
 
 See also: [`EuropeanOption`](@ref), [`AmericanOption`](@ref)
 """
-abstract type VanillaOption end
+abstract type VanillaOption <: AbstractOption end
 
 """
     EuropeanOption <: VanillaOption
@@ -25,6 +38,64 @@ and including expiration.
 See also: [`AmericanCall`](@ref), [`AmericanPut`](@ref)
 """
 abstract type AmericanOption <: VanillaOption end
+
+## Traits
+
+"""
+    PayoffStyle(option)
+
+Trait describing what an option's [`payoff`](@ref) needs:
+
+- [`TerminalPayoff`](@ref): only the terminal spot, `payoff(option, spot)`
+- [`PathDependentPayoff`](@ref): the whole price path, `payoff(option, path)`
+
+Vanilla and binary options are `TerminalPayoff`; lookback and Asian options are
+`PathDependentPayoff`. A new option type declares its style with a one-line method,
+e.g. `PayoffStyle(::Type{<:MyOption}) = TerminalPayoff()`.
+"""
+abstract type PayoffStyle end
+
+"Payoff depends only on the terminal spot. See [`PayoffStyle`](@ref)."
+struct TerminalPayoff <: PayoffStyle end
+
+"Payoff depends on the whole price path. See [`PayoffStyle`](@ref)."
+struct PathDependentPayoff <: PayoffStyle end
+
+PayoffStyle(option::AbstractOption) = PayoffStyle(typeof(option))
+PayoffStyle(::Type{<:VanillaOption}) = TerminalPayoff()
+
+"""
+    path_payoff(option, path)
+
+Payoff of `option` along a simulated price `path`, whatever its [`PayoffStyle`](@ref):
+terminal-payoff options receive `last(path)`, path-dependent options the full path.
+"""
+path_payoff(option::AbstractOption, path) = path_payoff(PayoffStyle(option), option, path)
+path_payoff(::TerminalPayoff, option, path) = payoff(option, last(path))
+path_payoff(::PathDependentPayoff, option, path) = payoff(option, path)
+
+"""
+    ExerciseStyle(option)
+
+Trait describing when an option can be exercised:
+
+- [`EuropeanExercise`](@ref): at expiry only (the default for every option)
+- [`AmericanExercise`](@ref): at any time up to expiry ([`AmericanOption`](@ref)s)
+
+Binomial trees use it to decide whether to compare continuation with early
+exercise; Monte Carlo pricing rejects `AmericanExercise`.
+"""
+abstract type ExerciseStyle end
+
+"Exercise at expiry only. See [`ExerciseStyle`](@ref)."
+struct EuropeanExercise <: ExerciseStyle end
+
+"Exercise at any time up to expiry. See [`ExerciseStyle`](@ref)."
+struct AmericanExercise <: ExerciseStyle end
+
+ExerciseStyle(option::AbstractOption) = ExerciseStyle(typeof(option))
+ExerciseStyle(::Type{<:AbstractOption}) = EuropeanExercise()
+ExerciseStyle(::Type{<:AmericanOption}) = AmericanExercise()
 
 ## European Options
 
@@ -58,8 +129,6 @@ struct EuropeanCall{T<:AbstractFloat} <: EuropeanOption
     expiry::T
 end
 
-Base.broadcastable(x::EuropeanCall) = Ref(x)
-
 EuropeanCall(strike::Real, expiry::Real) =
     EuropeanCall(promote(float(strike), float(expiry))...)
 
@@ -90,7 +159,7 @@ payoff.(put, [85.0, 90.0, 95.0, 100.0, 105.0])
 
 See also: [`price`](@ref)
 """
-payoff(option::EuropeanCall, spot) = max(0.0, spot - option.strike)
+payoff(option::EuropeanCall, spot) = max(zero(spot), spot - option.strike)
 
 
 """
@@ -123,12 +192,10 @@ struct EuropeanPut{T<:AbstractFloat} <: EuropeanOption
     expiry::T
 end
 
-Base.broadcastable(x::EuropeanPut) = Ref(x)
-
 EuropeanPut(strike::Real, expiry::Real) =
     EuropeanPut(promote(float(strike), float(expiry))...)
 
-payoff(option::EuropeanPut, spot) = max(0.0, option.strike - spot)
+payoff(option::EuropeanPut, spot) = max(zero(spot), option.strike - spot)
 
 
 ## American Options
@@ -161,12 +228,10 @@ struct AmericanCall{T<:AbstractFloat} <: AmericanOption
     expiry::T
 end
 
-Base.broadcastable(x::AmericanCall) = Ref(x)
-
 AmericanCall(strike::Real, expiry::Real) =
     AmericanCall(promote(float(strike), float(expiry))...)
 
-payoff(option::AmericanCall, spot) = max(0.0, spot - option.strike)
+payoff(option::AmericanCall, spot) = max(zero(spot), spot - option.strike)
 
 
 """
@@ -198,9 +263,13 @@ struct AmericanPut{T<:AbstractFloat} <: AmericanOption
     expiry::T
 end
 
-Base.broadcastable(x::AmericanPut) = Ref(x)
-
 AmericanPut(strike::Real, expiry::Real) =
     AmericanPut(promote(float(strike), float(expiry))...)
 
-payoff(option::AmericanPut, spot) = max(0.0, option.strike - spot)
+payoff(option::AmericanPut, spot) = max(zero(spot), option.strike - spot)
+
+
+# Internal: the same contract with a different time to expiry. Used when
+# re-hedging, where delta is needed for the remaining life of the option.
+_with_expiry(option::EuropeanCall, tau) = EuropeanCall(option.strike, tau)
+_with_expiry(option::EuropeanPut, tau) = EuropeanPut(option.strike, tau)

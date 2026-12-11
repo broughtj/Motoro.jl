@@ -1,13 +1,14 @@
-using Statistics
-
 """
-    ExoticOption
+    ExoticOption <: AbstractOption
 
 Abstract base type for all exotic option contracts.
 
 See also: [`BinaryOption`](@ref), [`LookbackOption`](@ref), [`ArithmeticAsianOption`](@ref)
 """
-abstract type ExoticOption end
+abstract type ExoticOption <: AbstractOption end
+
+# Exotic payoffs are path-dependent unless a subtype says otherwise.
+PayoffStyle(::Type{<:ExoticOption}) = PathDependentPayoff()
 
 """
     BinaryOption <: ExoticOption
@@ -21,6 +22,9 @@ payoffs depend only on the terminal spot price, not the full path.
 See also: [`CashOrNothingCall`](@ref), [`CashOrNothingPut`](@ref)
 """
 abstract type BinaryOption <: ExoticOption end
+
+# Binary payoffs depend only on the terminal spot.
+PayoffStyle(::Type{<:BinaryOption}) = TerminalPayoff()
 
 """
     CashOrNothingCall(strike, expiry, cash)
@@ -51,8 +55,6 @@ end
 
 CashOrNothingCall(strike::T, expiry::T) where {T<:AbstractFloat} =
     CashOrNothingCall{T}(strike, expiry, one(T))
-
-Base.broadcastable(x::CashOrNothingCall) = Ref(x)
 
 CashOrNothingCall(strike::Real, expiry::Real, cash::Real) =
     CashOrNothingCall(promote(float(strike), float(expiry), float(cash))...)
@@ -88,8 +90,6 @@ end
 CashOrNothingPut(strike::T, expiry::T) where {T<:AbstractFloat} =
     CashOrNothingPut{T}(strike, expiry, one(T))
 
-Base.broadcastable(x::CashOrNothingPut) = Ref(x)
-
 CashOrNothingPut(strike::Real, expiry::Real, cash::Real) =
     CashOrNothingPut(promote(float(strike), float(expiry), float(cash))...)
 CashOrNothingPut(strike::Real, expiry::Real) = CashOrNothingPut(strike, expiry, 1.0)
@@ -103,9 +103,11 @@ Compute the payoff of a binary option at a given terminal spot price.
 - `CashOrNothingCall`: `option.cash` if `spot > option.strike`, else `0.0`
 - `CashOrNothingPut`:  `option.cash` if `spot < option.strike`, else `0.0`
 """
-payoff(option::CashOrNothingCall, spot) = spot > option.strike ? option.cash : 0.0
+payoff(option::CashOrNothingCall, spot) =
+    spot > option.strike ? option.cash : zero(option.cash)
 
-payoff(option::CashOrNothingPut, spot) = spot < option.strike ? option.cash : 0.0
+payoff(option::CashOrNothingPut, spot) =
+    spot < option.strike ? option.cash : zero(option.cash)
 
 
 """
@@ -257,13 +259,17 @@ Compute the payoff of a lookback option from a simulated asset price path.
 - `FloatingPriceLookbackCall`: `max(0, S_max - K)`
 - `FloatingPriceLookbackPut`: `max(0, K - S_min)`
 """
-payoff(option::FloatingStrikeLookbackCall, path) = max(path[end] - minimum(path), 0.0)
+payoff(::FloatingStrikeLookbackCall, path) =
+    max(zero(eltype(path)), path[end] - minimum(path))
 
-payoff(option::FloatingStrikeLookbackPut, path) = max(maximum(path) - path[end], 0.0)
+payoff(::FloatingStrikeLookbackPut, path) =
+    max(zero(eltype(path)), maximum(path) - path[end])
 
-payoff(option::FloatingPriceLookbackCall, path) = max(0.0, maximum(path) - option.strike)
+payoff(option::FloatingPriceLookbackCall, path) =
+    max(zero(eltype(path)), maximum(path) - option.strike)
 
-payoff(option::FloatingPriceLookbackPut, path) = max(0.0, option.strike - minimum(path))
+payoff(option::FloatingPriceLookbackPut, path) =
+    max(zero(eltype(path)), option.strike - minimum(path))
 
 
 ## Arithmetic Asian Options
@@ -391,11 +397,126 @@ Compute the payoff of an arithmetic Asian option from a simulated asset price pa
 - `FloatingPriceArithmeticAsianCall`: `max(0, Ā - K)`
 - `FloatingPriceArithmeticAsianPut`: `max(0, K - Ā)`
 """
-payoff(option::FloatingStrikeArithmeticAsianCall, path) = max(0.0, path[end] - mean(path))
+payoff(::FloatingStrikeArithmeticAsianCall, path) =
+    max(zero(eltype(path)), path[end] - mean(path))
 
-payoff(option::FloatingStrikeArithmeticAsianPut, path) = max(0.0, mean(path) - path[end])
+payoff(::FloatingStrikeArithmeticAsianPut, path) =
+    max(zero(eltype(path)), mean(path) - path[end])
 
 payoff(option::FloatingPriceArithmeticAsianCall, path) =
-    max(0.0, mean(path) - option.strike)
+    max(zero(eltype(path)), mean(path) - option.strike)
 
-payoff(option::FloatingPriceArithmeticAsianPut, path) = max(0.0, option.strike - mean(path))
+payoff(option::FloatingPriceArithmeticAsianPut, path) =
+    max(zero(eltype(path)), option.strike - mean(path))
+
+
+## Geometric Asian Options
+
+"""
+    GeometricAsianOption <: ExoticOption
+
+Abstract type for geometric Asian options, whose payoff depends on the geometric
+mean of the asset price at `fixings + 1` equally spaced dates from today to expiry
+(today included, the same points the arithmetic Asian options average).
+
+The number of fixings is part of the contract because the closed-form price
+depends on it. A simulated path must have exactly `fixings` steps; otherwise the
+payoff throws an `ArgumentError`. Their Black-Scholes prices make them the
+standard [`ControlVariate`](@ref) for arithmetic Asian options.
+
+See also: [`FloatingPriceGeometricAsianCall`](@ref),
+[`FloatingPriceGeometricAsianPut`](@ref)
+"""
+abstract type GeometricAsianOption <: ExoticOption end
+
+"""
+    FloatingPriceGeometricAsianCall(strike, expiry, fixings)
+
+A fixed-strike geometric Asian call: pays `max(0, G - K)`, where `G` is the
+geometric mean of the price at `fixings + 1` equally spaced dates, today included.
+
+# Fields
+- `strike::AbstractFloat`: Fixed strike price
+- `expiry::AbstractFloat`: Time to expiration in years
+- `fixings::Int`: Number of averaging dates after today (at least 1); simulate with
+  `steps == fixings`
+
+# Examples
+```julia
+geo = FloatingPriceGeometricAsianCall(100.0, 1.0, 252)   # daily averaging
+price(geo, BlackScholes(), MarketData(100.0, 0.05, 0.2, 0.0))
+```
+
+See also: [`FloatingPriceGeometricAsianPut`](@ref),
+[`FloatingPriceArithmeticAsianCall`](@ref)
+"""
+struct FloatingPriceGeometricAsianCall{T<:AbstractFloat} <: GeometricAsianOption
+    strike::T
+    expiry::T
+    fixings::Int
+
+    function FloatingPriceGeometricAsianCall{T}(
+        strike, expiry, fixings::Integer
+    ) where {T<:AbstractFloat}
+        return new{T}(strike, expiry, _check_fixings(fixings))
+    end
+end
+
+function FloatingPriceGeometricAsianCall(strike::Real, expiry::Real, fixings::Integer)
+    s, e = promote(float(strike), float(expiry))
+    return FloatingPriceGeometricAsianCall{typeof(s)}(s, e, fixings)
+end
+
+"""
+    FloatingPriceGeometricAsianPut(strike, expiry, fixings)
+
+A fixed-strike geometric Asian put: pays `max(0, K - G)`, where `G` is the
+geometric mean of the price at `fixings + 1` equally spaced dates, today included.
+
+See also: [`FloatingPriceGeometricAsianCall`](@ref)
+"""
+struct FloatingPriceGeometricAsianPut{T<:AbstractFloat} <: GeometricAsianOption
+    strike::T
+    expiry::T
+    fixings::Int
+
+    function FloatingPriceGeometricAsianPut{T}(
+        strike, expiry, fixings::Integer
+    ) where {T<:AbstractFloat}
+        return new{T}(strike, expiry, _check_fixings(fixings))
+    end
+end
+
+function FloatingPriceGeometricAsianPut(strike::Real, expiry::Real, fixings::Integer)
+    s, e = promote(float(strike), float(expiry))
+    return FloatingPriceGeometricAsianPut{typeof(s)}(s, e, fixings)
+end
+
+function _check_fixings(fixings::Integer)
+    fixings >= 1 || throw(ArgumentError("fixings must be at least 1, got $fixings"))
+    return Int(fixings)
+end
+
+# Internal: geometric mean of a path, checking it has the option's fixings.
+function _geometric_mean(option::GeometricAsianOption, path)
+    length(path) == option.fixings + 1 || throw(ArgumentError(
+        "the path has $(length(path) - 1) steps but the option has " *
+        "$(option.fixings) fixings; simulate with steps = $(option.fixings)",
+    ))
+    return exp(sum(log, path) / length(path))
+end
+
+"""
+    payoff(option::GeometricAsianOption, path)
+
+Payoff of a geometric Asian option along a simulated path of `fixings + 1` prices.
+
+# Returns
+- `FloatingPriceGeometricAsianCall`: `max(0, G - K)`
+- `FloatingPriceGeometricAsianPut`: `max(0, K - G)`
+"""
+payoff(option::FloatingPriceGeometricAsianCall, path) =
+    max(zero(eltype(path)), _geometric_mean(option, path) - option.strike)
+
+payoff(option::FloatingPriceGeometricAsianPut, path) =
+    max(zero(eltype(path)), option.strike - _geometric_mean(option, path))
